@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>数字名片</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 0;
+            color: white;
+            text-align: center;
+            -webkit-font-smoothing: antialiased;
+        }
+        .card {
+            background: rgba(255, 255, 255, 0.15);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            padding: 48px 32px;
+            border-radius: 24px;
+            max-width: 360px;
+            margin: 24px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.2);
+        }
+        .icon { font-size: 64px; margin-bottom: 8px; }
+        h1 { margin: 16px 0 8px; font-weight: 600; }
+        p { margin: 8px 0; opacity: 0.9; line-height: 1.6; }
+        .hint { margin-top: 24px; font-size: 13px; opacity: 0.7; }
+        a {
+            display: inline-block;
+            margin-top: 24px;
+            padding: 12px 28px;
+            background: white;
+            color: #5b3da0;
+            text-decoration: none;
+            border-radius: 100px;
+            font-weight: 600;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <div class="icon">📇</div>
+        <h1>数字名片</h1>
+        <p id="info">在 iPhone 上扫描二维码或点击链接,即可弹出 App Clip 查看名片信息。</p>
+        <p class="hint">在 iOS Safari/相机中打开 <code>/card</code> 路径将自动触发 App Clip。</p>
+    </div>
+    <script>
+        const params = new URLSearchParams(location.search);
+        const name = params.get('n');
+        if (name) {
+            document.getElementById('info').textContent = '正在打开 ' + name + ' 的名片…';
+        }
+    </script>
+</body>
+</html>
