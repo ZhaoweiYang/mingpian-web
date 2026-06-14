@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>3D 空间照片 · 上传图片秒变立体</title>
+<meta name="description" content="上传一张普通照片，浏览器本地用 AI 单目深度估计 (Depth Anything V2) 生成 3D 空间照片，支持陀螺仪 / 鼠标视差与动态导出。">
+<style>
+  :root{
+    --bg1:#667eea; --bg2:#764ba2;
+    --glass:rgba(255,255,255,.12);
+    --glass-strong:rgba(255,255,255,.2);
+    --line:rgba(255,255,255,.25);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    background:linear-gradient(135deg,var(--bg1) 0%,var(--bg2) 100%);
+    min-height:100vh;color:#fff;-webkit-font-smoothing:antialiased;
+    padding:24px 16px calc(40px + env(safe-area-inset-bottom));
+  }
+  .wrap{max-width:920px;margin:0 auto}
+  header{text-align:center;margin-bottom:22px}
+  header .icon{font-size:46px}
+  header h1{margin:6px 0 4px;font-weight:700;font-size:26px}
+  header p{margin:0;opacity:.85;font-size:14px;line-height:1.6}
+  .panel{
+    background:var(--glass);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+    border:1px solid var(--line);border-radius:20px;padding:18px;margin-bottom:16px;
+    box-shadow:0 16px 50px rgba(0,0,0,.18);
+  }
+  /* drop zone */
+  #drop{
+    border:2px dashed var(--line);border-radius:16px;padding:34px 18px;text-align:center;
+    cursor:pointer;transition:.2s;background:rgba(255,255,255,.05);
+  }
+  #drop.drag{background:var(--glass-strong);border-color:#fff;transform:scale(1.01)}
+  #drop .big{font-size:40px;margin-bottom:8px}
+  #drop b{font-weight:600}
+  #drop small{display:block;opacity:.75;margin-top:6px;font-size:12px}
+  /* stage */
+  #stage{position:relative;width:100%;aspect-ratio:4/3;border-radius:14px;overflow:hidden;
+    background:#0b0b14;display:none}
+  #stage canvas{display:block;width:100%;height:100%;touch-action:none}
+  #hint3d{position:absolute;left:0;right:0;bottom:10px;text-align:center;font-size:12px;
+    opacity:.8;pointer-events:none;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+  /* overlay status */
+  #busy{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;
+    justify-content:center;gap:12px;background:rgba(10,10,20,.6);backdrop-filter:blur(2px)}
+  .spinner{width:42px;height:42px;border-radius:50%;border:4px solid rgba(255,255,255,.25);
+    border-top-color:#fff;animation:spin 1s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  #busyText{font-size:13px;opacity:.95}
+  .bar{width:200px;height:6px;border-radius:6px;background:rgba(255,255,255,.2);overflow:hidden}
+  .bar > i{display:block;height:100%;width:0;background:#fff;transition:width .2s}
+  /* controls */
+  .controls{display:none;margin-top:14px}
+  .row{display:flex;align-items:center;gap:12px;margin:10px 0;flex-wrap:wrap}
+  .row label{font-size:13px;min-width:70px;opacity:.9}
+  input[type=range]{flex:1;min-width:140px;accent-color:#fff}
+  .val{font-size:12px;opacity:.8;min-width:38px;text-align:right;font-variant-numeric:tabular-nums}
+  .btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px}
+  button.act{
+    appearance:none;border:1px solid var(--line);background:rgba(255,255,255,.14);color:#fff;
+    padding:10px 16px;border-radius:100px;font-size:13px;font-weight:600;cursor:pointer;transition:.15s;
+  }
+  button.act:hover{background:var(--glass-strong)}
+  button.act.primary{background:#fff;color:#5b3da0;border-color:#fff}
+  button.act:disabled{opacity:.45;cursor:not-allowed}
+  .toggle{display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;user-select:none}
+  /* depth preview */
+  #depthWrap{display:none;margin-top:14px}
+  #depthWrap h3{font-size:13px;font-weight:600;margin:0 0 8px;opacity:.9}
+  #depthCanvas{width:100%;max-width:260px;border-radius:10px;border:1px solid var(--line);display:block}
+  /* how it works */
+  .how{font-size:13px;line-height:1.7;opacity:.92}
+  .how h2{font-size:15px;margin:0 0 8px}
+  .how ol{padding-left:18px;margin:8px 0}
+  .how code{background:rgba(0,0,0,.25);padding:1px 6px;border-radius:5px;font-size:12px}
+  .tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:100px;
+    background:rgba(255,255,255,.16);margin:2px 4px 2px 0}
+  footer{text-align:center;font-size:12px;opacity:.7;margin-top:8px}
+  a{color:#fff}
+  .err{color:#ffd9d9;font-size:13px;margin-top:10px;display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="icon">🪟</div>
+    <h1>3D 空间照片</h1>
+    <p>上传一张普通照片，AI 在你的浏览器本地估算景深，<br>生成可随陀螺仪 / 鼠标晃动的立体空间照片。</p>
+  </header>
+
+  <div class="panel">
+    <div id="drop">
+      <div class="big">📷</div>
+      <b>点击上传</b> 或把照片拖到这里
+      <small>支持 JPG / PNG / HEIC 截图 · 图片不会上传，全部在本地处理</small>
+      <input id="file" type="file" accept="image/*" hidden>
+    </div>
+
+    <div id="stage">
+      <div id="busy">
+        <div class="spinner"></div>
+        <div id="busyText">正在加载 AI 深度模型…</div>
+        <div class="bar"><i id="busyBar"></i></div>
+      </div>
+      <div id="hint3d">移动鼠标 / 倾斜手机查看 3D 效果</div>
+    </div>
+
+    <div class="controls" id="controls">
+      <div class="row">
+        <label for="strength">立体强度</label>
+        <input id="strength" type="range" min="0" max="1" step="0.01" value="0.45">
+        <span class="val" id="strengthVal">0.45</span>
+      </div>
+      <div class="row">
+        <label for="parallax">视差幅度</label>
+        <input id="parallax" type="range" min="0" max="1" step="0.01" value="0.5">
+        <span class="val" id="parallaxVal">0.50</span>
+      </div>
+      <div class="row">
+        <label class="toggle"><input type="checkbox" id="autoWiggle" checked> 自动晃动预览</label>
+        <label class="toggle"><input type="checkbox" id="gyro"> 启用陀螺仪 (手机)</label>
+      </div>
+      <div class="btns">
+        <button class="act" id="redo">↻ 换一张</button>
+        <button class="act" id="dlDepth">⬇ 下载深度图</button>
+        <button class="act primary" id="dlVideo">🎬 导出动态视频</button>
+      </div>
+      <div class="err" id="err"></div>
+    </div>
+  </div>
+
+  <div class="panel how">
+    <h2>它是怎么实现的？</h2>
+    <ol>
+      <li><b>单目深度估计</b>：用开源基础模型 <code>Depth Anything V2</code>（Transformers.js / ONNX）从单张照片预测每个像素的远近，得到深度图。</li>
+      <li><b>视差渲染</b>：用 Three.js 把照片贴在一张按深度做位移的网格上，相机随你的鼠标 / 手机陀螺仪轻微移动 → 近处和远处错位，产生空间立体感。</li>
+      <li><b>本地运行</b>：模型在浏览器里通过 <span class="tag">WebGPU</span><span class="tag">WASM</span> 推理，照片不上传服务器。</li>
+    </ol>
+    <p style="opacity:.8">这正是华为鸿蒙「3D 影像壁纸」、Apple Vision Pro 空间照片、Facebook 3D Photo 背后的同一套原理：<b>深度估计 + 视差</b>。华为该能力是系统级闭源功能、未开放 API，这里用开源模型在网页端复刻同样效果。</p>
+  </div>
+
+  <footer>全部在浏览器本地完成 · 首次加载模型约需几十 MB，请耐心等待</footer>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+    "@huggingface/transformers": "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0/dist/transformers.web.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { pipeline, env } from '@huggingface/transformers';
+
+// 仅从 Hugging Face Hub 拉取模型，不找本地
+env.allowLocalModels = false;
+
+/* ---------- DOM ---------- */
+const $ = id => document.getElementById(id);
+const drop = $('drop'), fileInput = $('file');
+const stage = $('stage'), busy = $('busy'), busyText = $('busyText'), busyBar = $('busyBar');
+const controls = $('controls'), errBox = $('err');
+const strengthEl = $('strength'), parallaxEl = $('parallax');
+const strengthVal = $('strengthVal'), parallaxVal = $('parallaxVal');
+const autoWiggleEl = $('autoWiggle'), gyroEl = $('gyro');
+
+/* ---------- 状态 ---------- */
+let depthEstimator = null;     // 复用的模型 pipeline
+let renderer, scene, camera, mesh, material;
+let rafId = null;
+let pointer = { x: 0, y: 0 };  // -1..1
+let gyroOffset = { x: 0, y: 0 };
+let startTime = performance.now();
+
+/* ---------- 工具 ---------- */
+function showBusy(text, frac){
+  busy.style.display = 'flex';
+  busyText.textContent = text;
+  busyBar.style.width = (frac == null ? 15 : Math.round(frac * 100)) + '%';
+}
+function hideBusy(){ busy.style.display = 'none'; }
+function showError(msg){ errBox.style.display = 'block'; errBox.textContent = msg; }
+function clearError(){ errBox.style.display = 'none'; errBox.textContent = ''; }
+
+/* ---------- 模型加载（首次使用时） ---------- */
+const MODEL_CANDIDATES = [
+  'onnx-community/depth-anything-v2-small',  // V2 优先
+  'Xenova/depth-anything-small-hf'           // 回退到 V1
+];
+
+async function getEstimator(){
+  if (depthEstimator) return depthEstimator;
+  const progress_callback = (p) => {
+    if (p.status === 'progress' && p.total) {
+      showBusy(`正在下载深度模型 ${p.file?.split('/').pop() || ''}…`, p.loaded / p.total);
+    } else if (p.status === 'ready' || p.status === 'done') {
+      showBusy('模型就绪，正在分析照片…', 0.95);
+    }
+  };
+
+  // 优先尝试 WebGPU，失败回退到 WASM
+  const tryConfigs = [
+    { device: 'webgpu', dtype: 'fp32' },
+    {} // 默认 wasm
+  ];
+  let lastErr;
+  for (const model of MODEL_CANDIDATES){
+    for (const cfg of tryConfigs){
+      try {
+        showBusy(`正在加载 AI 深度模型 (${cfg.device || 'wasm'})…`);
+        depthEstimator = await pipeline('depth-estimation', model, { ...cfg, progress_callback });
+        return depthEstimator;
+      } catch (e){
+        lastErr = e;
+        console.warn('加载失败', model, cfg, e);
+      }
+    }
+  }
+  throw lastErr || new Error('模型加载失败');
+}
+
+/* ---------- 主流程：处理一张图 ---------- */
+async function handleImage(file){
+  clearError();
+  drop.style.display = 'none';
+  stage.style.display = 'block';
+  controls.style.display = 'none';
+  $('depthWrapPlaceholder')?.remove();
+
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = async () => {
+    try {
+      stage.style.aspectRatio = (img.naturalWidth / img.naturalHeight).toFixed(4);
+      const estimator = await getEstimator();
+      showBusy('正在分析照片景深…', 0.97);
+
+      // 推理：返回 { predicted_depth, depth(RawImage) }
+      const out = await estimator(url);
+      const depthCanvas = out.depth.toCanvas();
+
+      buildScene(img, depthCanvas);
+      hideBusy();
+      controls.style.display = 'block';
+    } catch (e){
+      console.error(e);
+      hideBusy();
+      controls.style.display = 'block';
+      showError('处理失败：' + (e?.message || e) + '。可尝试刷新或换一张较小的图片。');
+    }
+  };
+  img.onerror = () => { hideBusy(); showError('图片读取失败，请换一张。'); };
+  img.src = url;
+}
+
+/* ---------- Three.js 场景 ---------- */
+function buildScene(img, depthCanvas){
+  // 清理旧场景
+  if (rafId) cancelAnimationFrame(rafId);
+  stage.querySelectorAll('canvas').forEach(c => c.remove());
+
+  const W = stage.clientWidth, H = stage.clientHeight;
+  renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(W, H);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  stage.appendChild(renderer.domElement);
+
+  scene = new THREE.Scene();
+  const aspect = img.naturalWidth / img.naturalHeight;
+  camera = new THREE.PerspectiveCamera(32, W / H, 0.1, 100);
+
+  // 平面尺寸：高度固定为 2，宽度按比例
+  const planeH = 2, planeW = 2 * aspect;
+  const dist = (planeH / 2) / Math.tan((camera.fov * Math.PI / 180) / 2) * 1.06;
+  camera.position.set(0, 0, dist);
+  camera.lookAt(0, 0, 0);
+
+  const photoTex = new THREE.Texture(img);
+  photoTex.colorSpace = THREE.SRGBColorSpace;
+  photoTex.needsUpdate = true;
+  const depthTex = new THREE.CanvasTexture(depthCanvas);
+
+  // 细分网格 + 自定义 shader：顶点按深度位移，片元取照片颜色
+  const seg = 220;
+  const geo = new THREE.PlaneGeometry(planeW, planeH, seg, Math.round(seg / aspect));
+  material = new THREE.ShaderMaterial({
+    uniforms: {
+      uPhoto:    { value: photoTex },
+      uDepth:    { value: depthTex },
+      uStrength: { value: parseFloat(strengthEl.value) }
+    },
+    vertexShader: `
+      uniform sampler2D uDepth;
+      uniform float uStrength;
+      varying vec2 vUv;
+      void main(){
+        vUv = uv;
+        float d = texture2D(uDepth, uv).r;      // 1=近 0=远
+        vec3 p = position;
+        p.z += (d - 0.5) * uStrength * 2.2;      // 沿 Z 位移
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uPhoto;
+      varying vec2 vUv;
+      void main(){ gl_FragColor = texture2D(uPhoto, vUv); }
+    `
+  });
+
+  mesh = new THREE.Mesh(geo, material);
+  scene.add(mesh);
+
+  // 保存深度图供下载
+  buildDepthPreview(depthCanvas);
+
+  startTime = performance.now();
+  animate();
+}
+
+function animate(){
+  rafId = requestAnimationFrame(animate);
+  if (!renderer) return;
+  const t = (performance.now() - startTime) / 1000;
+  const amp = parseFloat(parallaxEl.value) * 0.32;
+
+  let tx = pointer.x, ty = pointer.y;
+  if (gyroEl.checked){ tx = gyroOffset.x; ty = gyroOffset.y; }
+  else if (autoWiggleEl.checked){
+    // 鼠标静止时叠加自动晃动
+    tx = tx * 0.6 + Math.sin(t * 1.1) * 0.5;
+    ty = ty * 0.6 + Math.cos(t * 0.9) * 0.28;
+  }
+
+  const baseDist = camera.position.length();
+  camera.position.x += (tx * amp - camera.position.x) * 0.08;
+  camera.position.y += (ty * amp - camera.position.y) * 0.08;
+  camera.position.z = Math.sqrt(Math.max(0.01, baseDist*baseDist - camera.position.x**2 - camera.position.y**2));
+  camera.lookAt(0, 0, 0);
+  renderer.render(scene, camera);
+}
+
+/* ---------- 深度图预览 + 下载 ---------- */
+let depthDownloadURL = null;
+function buildDepthPreview(depthCanvas){
+  let wrap = $('depthWrap');
+  if (!wrap){
+    wrap = document.createElement('div');
+    wrap.id = 'depthWrap';
+    wrap.innerHTML = '<h3>AI 估算的深度图（越亮越近）</h3>';
+    const c = document.createElement('canvas');
+    c.id = 'depthCanvas';
+    wrap.appendChild(c);
+    controls.appendChild(wrap);
+  }
+  wrap.style.display = 'block';
+  const c = $('depthCanvas');
+  c.width = depthCanvas.width; c.height = depthCanvas.height;
+  c.getContext('2d').drawImage(depthCanvas, 0, 0);
+  c.toBlob(b => { if (depthDownloadURL) URL.revokeObjectURL(depthDownloadURL); depthDownloadURL = URL.createObjectURL(b); });
+}
+
+/* ---------- 事件绑定 ---------- */
+drop.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', e => { if (e.target.files[0]) handleImage(e.target.files[0]); });
+['dragover','dragenter'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('drag'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('drag'); }));
+drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) handleImage(f); });
+
+stage.addEventListener('pointermove', e => {
+  const r = stage.getBoundingClientRect();
+  pointer.x = ((e.clientX - r.left) / r.width) * 2 - 1;
+  pointer.y = -(((e.clientY - r.top) / r.height) * 2 - 1);
+});
+stage.addEventListener('pointerleave', () => { pointer.x = 0; pointer.y = 0; });
+
+strengthEl.addEventListener('input', () => {
+  strengthVal.textContent = (+strengthEl.value).toFixed(2);
+  if (material) material.uniforms.uStrength.value = +strengthEl.value;
+});
+parallaxEl.addEventListener('input', () => parallaxVal.textContent = (+parallaxEl.value).toFixed(2));
+
+$('redo').addEventListener('click', () => {
+  if (rafId) cancelAnimationFrame(rafId);
+  stage.style.display = 'none';
+  controls.style.display = 'none';
+  drop.style.display = 'block';
+  fileInput.value = '';
+});
+
+$('dlDepth').addEventListener('click', () => {
+  if (!depthDownloadURL) return;
+  const a = document.createElement('a');
+  a.href = depthDownloadURL; a.download = 'depth-map.png'; a.click();
+});
+
+/* 陀螺仪（iOS 需用户手势授权） */
+gyroEl.addEventListener('change', async () => {
+  if (!gyroEl.checked) return;
+  if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission){
+    try {
+      const res = await DeviceOrientationEvent.requestPermission();
+      if (res !== 'granted'){ gyroEl.checked = false; showError('未获得陀螺仪权限'); return; }
+    } catch { gyroEl.checked = false; return; }
+  }
+  window.addEventListener('deviceorientation', onOrient);
+});
+function onOrient(e){
+  // gamma:左右倾斜 -90..90, beta:前后 -180..180
+  gyroOffset.x = Math.max(-1, Math.min(1, (e.gamma || 0) / 35));
+  gyroOffset.y = Math.max(-1, Math.min(1, ((e.beta || 0) - 45) / 35));
+}
+
+/* 导出动态视频（录制一段自动晃动） */
+$('dlVideo').addEventListener('click', async () => {
+  if (!renderer) return;
+  const btn = $('dlVideo'); btn.disabled = true; const old = btn.textContent; btn.textContent = '录制中…';
+  const prevAuto = autoWiggleEl.checked, prevGyro = gyroEl.checked;
+  autoWiggleEl.checked = true; gyroEl.checked = false;
+  try {
+    const stream = renderer.domElement.captureStream(30);
+    const mime = ['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(m => MediaRecorder.isTypeSupported(m));
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8e6 });
+    const chunks = [];
+    rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    const done = new Promise(r => rec.onstop = r);
+    rec.start();
+    await new Promise(r => setTimeout(r, 4000));   // 录 4 秒
+    rec.stop();
+    await done;
+    const blob = new Blob(chunks, { type: 'video/webm' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'spatial-photo.webm'; a.click();
+  } catch (e){
+    showError('导出失败：' + (e?.message || e));
+  } finally {
+    autoWiggleEl.checked = prevAuto; gyroEl.checked = prevGyro;
+    btn.disabled = false; btn.textContent = old;
+  }
+});
+
+/* 自适应尺寸 */
+addEventListener('resize', () => {
+  if (!renderer) return;
+  const W = stage.clientWidth, H = stage.clientHeight;
+  renderer.setSize(W, H); camera.aspect = W / H; camera.updateProjectionMatrix();
+});
+</script>
+</body>
+</html>
