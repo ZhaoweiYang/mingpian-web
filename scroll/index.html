@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#5b3da0">
+    <title>滚动接管 · Scroll Handoff</title>
+    <style>
+        :root {
+            --page-offset: 0px;   /* 当前“页面滚动”量，范围 0 ~ 20px */
+            --threshold: 20px;
+        }
+
+        * { box-sizing: border-box; }
+
+        html, body {
+            margin: 0;
+            height: 100%;
+            /* 锁定整体页面：本身不产生原生滚动，滚动全部由脚本分配 */
+            overflow: hidden;
+            overscroll-behavior: none;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: #fff;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        /* 整个应用区域接管手势，禁止浏览器默认的滚动/下拉刷新 */
+        .app {
+            position: fixed;
+            inset: 0;
+            height: 100vh;
+            height: 100dvh;
+            overflow: hidden;            /* 裁掉被“页面滚动”推上去的 20px */
+            touch-action: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* 场景层：比视口高 20px，整体上移 page-offset，呈现“页面滚动 20px”的效果 */
+        .scene {
+            position: absolute;
+            left: 0; right: 0; top: 0;
+            height: calc(100% + var(--threshold));
+            display: flex;
+            flex-direction: column;
+            transform: translateY(calc(-1 * var(--page-offset)));
+            will-change: transform;
+        }
+
+        /* 顶部进度条：固定在最上方，直观展示 0~20px 的“页面滚动”阈值已消耗多少 */
+        .progress {
+            position: absolute;
+            top: 0; left: 0; right: 0;
+            height: 4px;
+            z-index: 20;
+            background: rgba(255, 255, 255, 0.18);
+        }
+        .progress__fill {
+            position: absolute;
+            inset: 0 auto 0 0;
+            width: 0%;
+            background: #fff;
+            transition: width 0.05s linear;
+        }
+
+        /* 头部：保持自然高度（避免文字被裁切），随场景上移而“滚出”视口 */
+        .hero {
+            flex: 0 0 auto;
+            padding: 26px 28px 18px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            user-select: none;
+        }
+        .hero h1 {
+            margin: 0;
+            font-size: 24px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+        }
+        .hero p {
+            margin: 8px 0 0;
+            font-size: 14px;
+            line-height: 1.6;
+            opacity: 0.9;
+            max-width: 620px;
+        }
+        .hero .hint {
+            margin-top: 14px;
+            font-size: 13px;
+            opacity: 1;                 /* 随阈值消耗由脚本淡出 */
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .hero .hint .dot {
+            width: 7px; height: 7px; border-radius: 50%;
+            background: #fff;
+            animation: blink 1.4s ease-in-out infinite;
+        }
+        @keyframes blink { 0%,100%{opacity:.3} 50%{opacity:1} }
+
+        /* 舞台：占满剩余空间，内部放真正可滚动的元素 */
+        .stage {
+            flex: 1 1 auto;
+            min-height: 0;            /* 允许子元素在 flex 中正确溢出滚动 */
+            padding: 0 16px 16px;
+            display: flex;
+        }
+
+        /* 真正在内部滚动的元素 */
+        .scroller {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            border-radius: 20px;
+            background: rgba(255, 255, 255, 0.12);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            box-shadow: inset 0 0 0 1px rgba(255,255,255,0.18), 0 20px 50px rgba(0,0,0,0.25);
+            padding: 8px;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255,255,255,0.6) transparent;
+            transition: box-shadow 0.25s ease;
+        }
+        .scroller::-webkit-scrollbar { width: 8px; }
+        .scroller::-webkit-scrollbar-thumb {
+            background: rgba(255,255,255,0.55);
+            border-radius: 8px;
+        }
+        body.is-locked .scroller {
+            box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.9), 0 20px 50px rgba(0,0,0,0.3);
+        }
+
+        .scroller__head {
+            position: sticky;
+            top: 0;
+            z-index: 2;
+            margin: -8px -8px 8px;
+            padding: 14px 18px;
+            font-size: 13px;
+            font-weight: 600;
+            letter-spacing: .5px;
+            background: rgba(91, 61, 160, 0.55);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            border-radius: 20px 20px 0 0;
+        }
+
+        .card {
+            background: rgba(255, 255, 255, 0.14);
+            border-radius: 14px;
+            padding: 16px 18px;
+            margin: 10px;
+        }
+        .card h3 { margin: 0 0 6px; font-size: 16px; }
+        .card p { margin: 0; font-size: 14px; line-height: 1.7; opacity: 0.92; }
+        .card .tag {
+            display: inline-block;
+            margin-bottom: 10px;
+            padding: 3px 10px;
+            border-radius: 100px;
+            font-size: 12px;
+            background: rgba(255,255,255,0.22);
+        }
+
+        /* 悬浮状态面板（HUD）：实时显示页面/元素滚动量与当前模式 */
+        .hud {
+            position: fixed;
+            right: 16px;
+            bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+            z-index: 10;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 12px 14px;
+            border-radius: 14px;
+            background: rgba(0, 0, 0, 0.42);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            font-size: 12px;
+            line-height: 1.4;
+            user-select: none;
+            min-width: 150px;
+        }
+        .hud .row { display: flex; justify-content: space-between; gap: 12px; }
+        .hud .row span:last-child { font-variant-numeric: tabular-nums; font-weight: 600; }
+        .hud .mode {
+            margin-top: 2px;
+            text-align: center;
+            padding: 5px 0;
+            border-radius: 8px;
+            font-weight: 700;
+            background: rgba(255,255,255,0.18);
+            transition: background 0.2s ease, color 0.2s ease;
+        }
+        .hud .mode.locked {
+            background: #ffd86b;
+            color: #5b3da0;
+        }
+    </style>
+</head>
+<body>
+    <div class="app" id="app">
+        <div class="progress"><div class="progress__fill" id="progressFill"></div></div>
+
+        <div class="scene">
+            <header class="hero">
+                <h1>滚动接管演示</h1>
+                <p>页面整体只能滚动 <strong>20px</strong>。一旦越过这个阈值，继续上下滚动就会被接管进下方卡片<strong>元素内部</strong>滚动，整页不再移动。向上滚动时，先把卡片滚回顶部，最后那 20px 才会还给页面。</p>
+                <span class="hint" id="hint"><span class="dot"></span>向下滚动试试看</span>
+            </header>
+
+            <main class="stage">
+                <section class="scroller" id="scroller" tabindex="0" aria-label="内部可滚动内容">
+                    <div class="scroller__head">↓ 这里是元素内部滚动区域</div>
+                    <!-- 卡片由脚本生成，保证内容足够长以便演示 -->
+                </section>
+            </main>
+        </div>
+    </div>
+
+    <aside class="hud" aria-hidden="true">
+        <div class="row"><span>页面滚动</span><span id="hudPage">0 / 20 px</span></div>
+        <div class="row"><span>元素内滚动</span><span id="hudInner">0 px</span></div>
+        <div class="mode" id="modeBadge">页面滚动</div>
+    </aside>
+
+    <script>
+    (function () {
+        "use strict";
+
+        var MAX = 20;                 // 页面允许的最大滚动量（px）
+        var root = document.documentElement;
+        var body = document.body;
+        var scroller = document.getElementById("scroller");
+        var progressFill = document.getElementById("progressFill");
+        var hint = document.getElementById("hint");
+        var hudPage = document.getElementById("hudPage");
+        var hudInner = document.getElementById("hudInner");
+        var modeBadge = document.getElementById("modeBadge");
+
+        var pageOffset = 0;           // 当前页面滚动量，0 ~ MAX
+
+        // 生成足够长的演示内容
+        (function buildContent() {
+            var items = [
+                ["实现原理", "脚本拦截 wheel / touch / 键盘事件，按方向把滚动量先分给页面（0~20px），用尽后再分给内部元素。"],
+                ["向下滚动", "先消耗页面的 20px 阈值，头部会随之上移约 20px；阈值用尽后，整页锁定，滚动进入本卡片区域。"],
+                ["向上滚动", "顺序相反：先把本区域滚回顶部，到顶后剩余的向上滚动量才会“归还”给页面那 20px。"],
+                ["移动端", "触摸滑动按手指位移 1:1 分配，松手后带有惯性衰减，手感接近原生滚动。"],
+                ["桌面端", "鼠标滚轮、方向键、空格、PageUp/PageDown、Home/End 均可触发，效果一致。"],
+                ["状态面板", "右下角实时显示页面滚动量、元素内滚动量与当前模式，方便观察接管时机。"],
+                ["边界处理", "所有滚动量都做了夹紧（clamp），不会出现越界或回弹错乱。"],
+                ["无原生滚动", "整页用 overflow:hidden + touch-action:none 锁定，滚动完全由脚本分配，行为确定可控。"],
+                ["可访问性", "内部区域可获得焦点，键盘用户同样能完成接管后的内部滚动。"],
+                ["继续往下", "下面还有更多内容，说明此刻你正在“元素内部”滚动，而不是整页滚动。"],
+                ["再往下一点", "注意右下角模式仍为“元素内滚动”，页面滚动始终停在 20 / 20。"],
+                ["到底了", "这是最后一张卡片。现在向上滚动，体验滚回顶部后那 20px 如何归还给页面。"]
+            ];
+            var html = "";
+            for (var i = 0; i < items.length; i++) {
+                html += '<div class="card"><span class="tag">' + String(i + 1).padStart(2, "0") +
+                        '</span><h3>' + items[i][0] + '</h3><p>' + items[i][1] + '</p></div>';
+            }
+            scroller.insertAdjacentHTML("beforeend", html);
+        })();
+
+        function maxInner() {
+            return Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        }
+        function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+        // 核心：把一个滚动增量 dy（>0 向下，<0 向上）分配给页面与内部元素
+        function route(dy) {
+            if (dy > 0) {                         // 向下
+                var rem = dy;
+                if (pageOffset < MAX) {           // 先喂给页面阈值
+                    var use = Math.min(MAX - pageOffset, rem);
+                    pageOffset += use;
+                    rem -= use;
+                }
+                if (rem > 0) {                    // 剩余进入内部元素
+                    scroller.scrollTop = clamp(scroller.scrollTop + rem, 0, maxInner());
+                }
+            } else if (dy < 0) {                  // 向上
+                var up = -dy;
+                if (scroller.scrollTop > 0) {     // 先把内部元素滚回顶部
+                    var useIn = Math.min(scroller.scrollTop, up);
+                    scroller.scrollTop -= useIn;
+                    up -= useIn;
+                }
+                if (up > 0 && pageOffset > 0) {   // 到顶后再归还页面阈值
+                    pageOffset -= Math.min(pageOffset, up);
+                }
+            }
+            applyState();
+        }
+
+        function applyState() {
+            pageOffset = clamp(pageOffset, 0, MAX);
+            root.style.setProperty("--page-offset", pageOffset + "px");
+
+            var ratio = pageOffset / MAX;
+            progressFill.style.width = (ratio * 100) + "%";
+            hint.style.opacity = String(1 - ratio);
+
+            var locked = pageOffset >= MAX - 0.01;
+            hudPage.textContent = Math.round(pageOffset) + " / " + MAX + " px";
+            hudInner.textContent = Math.round(scroller.scrollTop) + " px";
+            modeBadge.textContent = locked ? "元素内滚动" : "页面滚动";
+            modeBadge.classList.toggle("locked", locked);
+            body.classList.toggle("is-locked", locked);
+        }
+
+        /* ---------- 鼠标滚轮 ---------- */
+        window.addEventListener("wheel", function (e) {
+            e.preventDefault();
+            var dy = e.deltaY;
+            if (e.deltaMode === 1) dy *= 16;                         // 行 -> 像素
+            else if (e.deltaMode === 2) dy *= scroller.clientHeight; // 页 -> 像素
+            route(dy);
+        }, { passive: false });
+
+        /* ---------- 触摸（带惯性） ---------- */
+        var lastY = null, lastT = 0, velocity = 0, inertiaRAF = null;
+
+        function stopInertia() {
+            if (inertiaRAF) { cancelAnimationFrame(inertiaRAF); inertiaRAF = null; }
+        }
+        function startInertia() {
+            stopInertia();
+            function step() {
+                if (Math.abs(velocity) < 0.4) { inertiaRAF = null; return; }
+                route(velocity);
+                velocity *= 0.94;             // 衰减系数
+                inertiaRAF = requestAnimationFrame(step);
+            }
+            inertiaRAF = requestAnimationFrame(step);
+        }
+
+        window.addEventListener("touchstart", function (e) {
+            stopInertia();
+            lastY = e.touches[0].clientY;
+            lastT = e.timeStamp;
+            velocity = 0;
+        }, { passive: true });
+
+        window.addEventListener("touchmove", function (e) {
+            if (lastY === null) return;
+            e.preventDefault();
+            var y = e.touches[0].clientY;
+            var dy = lastY - y;                          // 手指上移 = 向下滚动
+            var dt = e.timeStamp - lastT;
+            if (dt > 0) velocity = dy / dt * 16;         // 估算每帧速度
+            route(dy);
+            lastY = y;
+            lastT = e.timeStamp;
+        }, { passive: false });
+
+        window.addEventListener("touchend", function () {
+            lastY = null;
+            if (Math.abs(velocity) > 1) startInertia();
+        }, { passive: true });
+
+        /* ---------- 键盘 ---------- */
+        window.addEventListener("keydown", function (e) {
+            var page = scroller.clientHeight * 0.9;
+            var step = 48;
+            var dy = null;
+            switch (e.key) {
+                case "ArrowDown": dy = step; break;
+                case "ArrowUp": dy = -step; break;
+                case "PageDown": case " ": case "Spacebar": dy = page; break;
+                case "PageUp": dy = -page; break;
+                case "Home": pageOffset = 0; scroller.scrollTop = 0; applyState(); e.preventDefault(); return;
+                case "End": pageOffset = MAX; scroller.scrollTop = maxInner(); applyState(); e.preventDefault(); return;
+                default: return;
+            }
+            if (dy !== null) { e.preventDefault(); route(dy); }
+        });
+
+        window.addEventListener("resize", applyState);
+        applyState();
+    })();
+    </script>
+</body>
+</html>
